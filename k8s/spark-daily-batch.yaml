@@ -1,0 +1,36 @@
+# Nightly batch rollup at 02:30 UTC for the previous day (job defaults to yesterday).
+apiVersion: sparkoperator.k8s.io/v1beta2
+kind: ScheduledSparkApplication
+metadata:
+  name: daily-play-counts
+spec:
+  schedule: "30 2 * * *"
+  concurrencyPolicy: Forbid
+  template:
+    type: Java
+    mode: cluster
+    image: ghcr.io/YOUR_GITHUB_USER/spark-jobs:1.0.0
+    mainClass: com.musicdata.spark.DailyPlayCountsBatchJob
+    mainApplicationFile: local:///opt/spark/jobs/spark-jobs.jar
+    sparkVersion: "3.5.3"
+    restartPolicy:
+      type: OnFailure
+      onFailureRetries: 2
+      onFailureRetryInterval: 300
+    sparkConf:
+      spark.sql.adaptive.enabled: "true"
+      spark.sql.adaptive.skewJoin.enabled: "true"
+    driver:
+      cores: 1
+      memory: 2g
+      serviceAccount: spark
+      envFrom:
+        - configMapRef: { name: pipeline-config }
+        - secretRef: { name: s3-credentials }
+    executor:
+      instances: 6
+      cores: 4
+      memory: 8g
+      envFrom:
+        - configMapRef: { name: pipeline-config }
+        - secretRef: { name: s3-credentials }

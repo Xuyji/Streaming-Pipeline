@@ -1,0 +1,24 @@
+# Load generator. Scale replicas to increase throughput (each pod = EVENTS_PER_SECOND).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: event-producer
+  labels: { app: event-producer }
+spec:
+  replicas: 2
+  selector:
+    matchLabels: { app: event-producer }
+  template:
+    metadata:
+      labels: { app: event-producer }
+    spec:
+      containers:
+        - name: producer
+          image: ghcr.io/YOUR_GITHUB_USER/event-producer:1.0.0
+          envFrom:
+            - configMapRef: { name: pipeline-config }
+          env:
+            - { name: EVENTS_PER_SECOND, value: "5000" }
+          resources:
+            requests: { cpu: 250m, memory: 256Mi }
+            limits: { memory: 512Mi }

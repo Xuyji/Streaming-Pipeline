@@ -1,0 +1,14 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: pipeline-config
+data:
+  KAFKA_BOOTSTRAP: kafka-bootstrap.kafka.svc:9092
+  KAFKA_TOPIC: listening-events
+  CASSANDRA_HOST: cassandra.cassandra.svc
+  CASSANDRA_KEYSPACE: music_analytics
+  S3_ENDPOINT: https://s3.us-west-2.amazonaws.com
+  LAKE_PATH: s3a://music-lake/raw/listening_events
+  CURATED_PATH: s3a://music-lake/curated
+  CHECKPOINT_PATH: s3a://music-lake/checkpoints
+  MAX_OFFSETS_PER_TRIGGER: "2000000"

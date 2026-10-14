@@ -1,0 +1,34 @@
+# Long-running Spark Structured Streaming job (Kubeflow Spark Operator).
+apiVersion: sparkoperator.k8s.io/v1beta2
+kind: SparkApplication
+metadata:
+  name: trending-charts-streaming
+spec:
+  type: Java
+  mode: cluster
+  image: ghcr.io/YOUR_GITHUB_USER/spark-jobs:1.0.0
+  mainClass: com.musicdata.spark.TrendingChartsStreamingJob
+  mainApplicationFile: local:///opt/spark/jobs/spark-jobs.jar
+  sparkVersion: "3.5.3"
+  restartPolicy:
+    type: Always
+    onFailureRetryInterval: 30
+    onSubmissionFailureRetryInterval: 60
+  sparkConf:
+    spark.sql.shuffle.partitions: "48"
+    spark.sql.streaming.stateStore.providerClass: org.apache.spark.sql.execution.streaming.state.RocksDBStateStoreProvider
+    spark.dynamicAllocation.enabled: "false"
+  driver:
+    cores: 1
+    memory: 2g
+    serviceAccount: spark
+    envFrom:
+      - configMapRef: { name: pipeline-config }
+      - secretRef: { name: s3-credentials }
+  executor:
+    instances: 4
+    cores: 2
+    memory: 4g
+    envFrom:
+      - configMapRef: { name: pipeline-config }
+      - secretRef: { name: s3-credentials }

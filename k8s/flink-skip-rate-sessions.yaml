@@ -1,0 +1,27 @@
+# Flink application cluster (Apache Flink Kubernetes Operator). Upgrades take a savepoint first,
+# so state (open sessions, dedup keys) survives redeploys.
+apiVersion: flink.apache.org/v1beta1
+kind: FlinkDeployment
+metadata:
+  name: skip-rate-sessions
+spec:
+  image: ghcr.io/YOUR_GITHUB_USER/flink-jobs:1.0.0
+  flinkVersion: v1_20
+  serviceAccount: flink
+  flinkConfiguration:
+    taskmanager.numberOfTaskSlots: "2"
+    state.backend.type: rocksdb
+    state.backend.incremental: "true"
+    state.checkpoints.dir: s3://music-lake/flink/checkpoints
+    state.savepoints.dir: s3://music-lake/flink/savepoints
+    execution.checkpointing.interval: 60s
+  jobManager:
+    resource: { memory: 2048m, cpu: 1 }
+  taskManager:
+    resource: { memory: 4096m, cpu: 2 }
+  job:
+    jarURI: local:///opt/flink/usrlib/flink-jobs.jar
+    entryClass: com.musicdata.flink.SkipRateSessionJob
+    args: ["--bootstrap", "kafka-bootstrap.kafka.svc:9092"]
+    parallelism: 4
+    upgradeMode: savepoint

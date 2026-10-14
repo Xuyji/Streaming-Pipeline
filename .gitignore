@@ -1,0 +1,7 @@
+target/
+*.iml
+.idea/
+.vscode/
+spark-warehouse/
+metastore_db/
+derby.log

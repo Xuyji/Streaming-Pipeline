@@ -1,0 +1,13 @@
+# Deploy with: kubectl apply -k k8s/
+# Assumes the Kubeflow Spark Operator and the Apache Flink Kubernetes Operator are installed,
+# and that Kafka, Cassandra and S3 endpoints are reachable (see configmap.yaml).
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: music-data
+resources:
+  - namespace.yaml
+  - configmap.yaml
+  - event-producer.yaml
+  - spark-trending-streaming.yaml
+  - spark-daily-batch.yaml
+  - flink-skip-rate-sessions.yaml
