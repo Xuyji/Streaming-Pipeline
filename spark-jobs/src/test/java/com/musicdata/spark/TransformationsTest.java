@@ -3,6 +3,7 @@ package com.musicdata.spark;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 import java.nio.charset.StandardCharsets;
+import java.time.LocalDate;
 import java.util.List;
 import java.util.stream.Collectors;
 import org.apache.spark.sql.Dataset;
@@ -10,11 +11,17 @@ import org.apache.spark.sql.Encoders;
 import org.apache.spark.sql.Row;
 import org.apache.spark.sql.RowFactory;
 import org.apache.spark.sql.SparkSession;
+import org.apache.spark.sql.execution.streaming.MemoryStream;
+import org.apache.spark.sql.streaming.StreamingQuery;
 import org.apache.spark.sql.types.DataTypes;
 import org.apache.spark.sql.types.StructType;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.DisabledOnOs;
+import org.junit.jupiter.api.condition.OS;
+import scala.Option;
+import scala.collection.JavaConverters;
 
 class TransformationsTest {
 
@@ -119,6 +126,60 @@ class TransformationsTest {
     assertEquals(1L, (long) t2.getAs("unique_listeners"));
     assertEquals(210_000L, (long) t2.getAs("total_ms_played"));
     assertEquals(0.5, (double) t2.getAs("skip_rate"), 1e-9);
+  }
+
+  /** Spark streaming needs Hadoop's native file helpers on Windows, so this runs on Linux and macOS. */
+  @Test
+  @DisabledOnOs(OS.WINDOWS)
+  void lateEventMissesTheLiveChartButIsCountedByTheDailyBatch() throws Exception {
+    MemoryStream<String> kafka =
+        new MemoryStream<>(1, spark.sqlContext(), Option.empty(), Encoders.STRING());
+    Dataset<Row> parsed = Transformations.parseKafkaValue(kafka.toDF());
+    StreamingQuery live =
+        Transformations.trendingCounts(
+                TrendingChartsStreamingJob.liveEvents(parsed), "10 minutes", "1 minute")
+            .writeStream()
+            .format("memory")
+            .queryName("live")
+            .outputMode("update")
+            .start();
+    StreamingQuery lake =
+        TrendingChartsStreamingJob.lakeEvents(parsed)
+            .writeStream()
+            .format("memory")
+            .queryName("lake")
+            .start();
+
+    String newest = json("e2", "u2", "newest", "US", T0 + 60 * MIN, 200_000, "COMPLETED");
+    String late = json("e3", "u3", "late", "US", T0 + 20 * MIN, 200_000, "COMPLETED");
+    for (List<String> batch :
+        List.of(
+            List.of(json("e1", "u1", "first", "US", T0, 200_000, "COMPLETED")),
+            List.of(newest, newest), // a client retry
+            List.of(late, late))) { // 40 minutes behind the newest event, and retried
+      kafka.addData(JavaConverters.asScalaBuffer(batch).toSeq());
+      live.processAllAvailable();
+      lake.processAllAvailable();
+    }
+    live.stop();
+    lake.stop();
+
+    assertEquals(
+        List.of("first", "newest"),
+        spark
+            .sql("SELECT DISTINCT track_id FROM live ORDER BY track_id")
+            .as(Encoders.STRING())
+            .collectAsList());
+    assertEquals(5, spark.table("lake").count()); // retries and the late event are all kept
+    assertEquals(
+        List.of("first=1", "late=1", "newest=1"),
+        Transformations.dailyTrackStats(
+                DailyPlayCountsBatchJob.eventsForDay(
+                    spark.table("lake"), LocalDate.parse("2026-10-13")))
+            .orderBy("track_id")
+            .selectExpr("concat(track_id, '=', streams)")
+            .as(Encoders.STRING())
+            .collectAsList());
   }
 
   private static String key(Row r) {

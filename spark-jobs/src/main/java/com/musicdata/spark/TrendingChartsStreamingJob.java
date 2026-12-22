@@ -11,15 +11,17 @@ import org.apache.spark.sql.streaming.StreamingQueryException;
 import org.apache.spark.sql.streaming.Trigger;
 
 /**
- * Near-real-time pipeline: Kafka -> dedupe -> (1) trending charts in Cassandra, (2) raw data lake on
- * S3.
+ * Near-real-time pipeline from Kafka to (1) deduplicated trending charts in Cassandra and (2) a raw
+ * data lake on S3 that keeps every parsed event.
  *
  * <p>Guarantees:
  *
  * <ul>
  *   <li><b>Late data:</b> a 15-minute event-time watermark accepts events from devices that sync
- *       late; anything older is dropped from the real-time view and picked up by the daily batch.
- *   <li><b>Duplicates:</b> {@code dropDuplicatesWithinWatermark(event_id)} removes client retries.
+ *       late; anything older is dropped from the real-time view. The lake is written before that
+ *       filter, so the daily batch still counts it.
+ *   <li><b>Duplicates:</b> {@code dropDuplicatesWithinWatermark(event_id)} removes client retries
+ *       from the real-time view. The lake keeps them and the daily batch removes them.
  *   <li><b>Effectively-once to Cassandra:</b> Kafka offsets are checkpointed and every write is an
  *       idempotent upsert keyed by (country, window_start, track_id), so a replayed micro-batch
  *       overwrites rather than double-counts.
@@ -44,13 +46,10 @@ public final class TrendingChartsStreamingJob {
             .option("failOnDataLoss", "false")
             .load();
 
-    Dataset<Row> events =
-        Transformations.parseKafkaValue(kafka)
-            .withWatermark("event_ts", "15 minutes")
-            .dropDuplicatesWithinWatermark(new String[] {"event_id"});
+    Dataset<Row> parsed = Transformations.parseKafkaValue(kafka);
 
     // 1) Trending: 10-minute windows sliding every minute, upserted into Cassandra.
-    Dataset<Row> trending = Transformations.trendingCounts(events, "10 minutes", "1 minute");
+    Dataset<Row> trending = Transformations.trendingCounts(liveEvents(parsed), "10 minutes", "1 minute");
     VoidFunction2<Dataset<Row>, Long> upsertTrending =
         (batch, batchId) ->
             batch
@@ -70,9 +69,8 @@ public final class TrendingChartsStreamingJob {
         .foreachBatch(upsertTrending)
         .start();
 
-    // 2) Data lake: deduplicated raw events as Parquet, partitioned for pruning by the batch job.
-    events
-        .drop("event_ts")
+    // 2) Data lake: every parsed event as Parquet, partitioned for pruning by the batch job.
+    lakeEvents(parsed)
         .writeStream()
         .queryName("raw-events-to-s3")
         .format("parquet")
@@ -84,5 +82,17 @@ public final class TrendingChartsStreamingJob {
         .start();
 
     spark.streams().awaitAnyTermination();
+  }
+
+  /** Real-time view: drops retries and events more than 15 minutes behind the newest one. */
+  static Dataset<Row> liveEvents(Dataset<Row> parsed) {
+    return parsed
+        .withWatermark("event_ts", "15 minutes")
+        .dropDuplicatesWithinWatermark(new String[] {"event_id"});
+  }
+
+  /** Lake view: no watermark or dedupe, so late events reach the daily batch. */
+  static Dataset<Row> lakeEvents(Dataset<Row> parsed) {
+    return parsed.drop("event_ts");
   }
 }
