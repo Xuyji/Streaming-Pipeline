@@ -1,12 +1,15 @@
 # Music Streaming Pipeline
 
+[![CI](https://github.com/Xuyji/Streaming-Pipeline/actions/workflows/ci.yml/badge.svg)](https://github.com/Xuyji/Streaming-Pipeline/actions/workflows/ci.yml)
+
 A streaming and batch data pipeline for music listening events, written in Java. It turns raw
 playback events into **real-time trending charts**, **daily play counts** and **user listening
 sessions**. These are the data products behind features like "Top Charts", "Replay" and
 recommendations in a music streaming service.
 
-> **Status:** a portfolio project on synthetic events. Unit tests run in CI. The full pipeline has no automated
-> end-to-end test or benchmark yet, and nothing here is deployed.
+> **Status:** a portfolio project on generated events. CI runs the unit tests and checks the whole pipeline end to
+> end in Docker. Load and recovery are [measured](docs/benchmark.md) on one machine. Nothing here is deployed, on AWS
+> or elsewhere: [what local tests can't show](docs/local-vs-aws.md).
 
 **Stack:** Java 17 · Apache Kafka · Spark Structured Streaming · Spark SQL · Apache Flink ·
 Apache Cassandra · Amazon S3 (MinIO locally) · Parquet · Docker · Kubernetes (Spark Operator,
@@ -36,6 +39,20 @@ flowchart LR
 | [`SkipRateSessionJob`](flink-jobs/src/main/java/com/musicdata/flink/SkipRateSessionJob.java) | Groups each user's plays into sessions and emits session skip rate and listening time (recommendation signals) | Event-time session windows, keyed state with TTL, side outputs for late data, **exactly-once Kafka sink** (two-phase commit) |
 | [`cassandra/schema.cql`](cassandra/schema.cql) | Serving tables | Query-driven modelling, partition-key design, TTL, TimeWindowCompactionStrategy, LOCAL_QUORUM |
 
+## Measured results
+
+Two runs on one 4-CPU GitHub runner, with generated events:
+
+| | Result |
+|---|---|
+| Highest rate tried | 4,000 events per second. The job kept up, so its limit is higher and not known |
+| Delay to the chart table at that rate | p50 24 s, p95 38 s, p99 40 s. Most of it is waiting for the next 30-second batch |
+| Largest lag at that rate | About 160,000 events for the charts |
+| Spark killed for 30 s at 1,000 events per second | Normal lag again within 26 s of the restart |
+| Correctness | All 1,679,999 events in the lake and every chart count exact, in both runs |
+
+Method, memory use and what was not tested: [docs/benchmark.md](docs/benchmark.md).
+
 ## Design decisions
 
 **Correctness under retries and late data.** Clients retry, and phones sync hours later. The
@@ -49,7 +66,8 @@ schedule) is counted when that date is re-run.
 Every Cassandra write is an upsert on a deterministic primary key, so replaying a micro-batch after
 a failure overwrites rows instead of double-counting them. Flink uses true exactly-once through
 transactional Kafka producers that are tied to its checkpoints. An event up to 5 minutes late makes
-Flink emit an updated version of its session, so consumers of `user-sessions` should keep the latest.
+Flink emit an updated version of its session, so consumers of `user-sessions` should keep the latest. Event time stands still when no
+events arrive at all, so the last sessions before a silence close only when traffic returns.
 
 **Data modelling for reads.** Each Cassandra table answers exactly one API query with a
 single-partition read:
@@ -74,33 +92,25 @@ touching other partitions.
 
 ## Run locally
 
-Prerequisites: JDK 17+, Maven 3.9+, Docker.
+Prerequisites: JDK 17+, Maven 3.9+, Docker. Spark and Flink run in containers.
 
 ```bash
 mvn verify                      # build + unit tests (Spark tests run in local mode)
 docker compose up -d            # Kafka, Cassandra, MinIO; creates topics, schema, bucket
 
-# 1. Produce events
-java -jar event-producer/target/event-producer-1.0.0-SNAPSHOT.jar --rate 2000
+# 1. Streaming job, then events
+docker compose --profile apps up -d spark-streaming
+docker compose --profile apps run --rm event-producer --rate 2000 --duration-seconds 120
 
-# 2. Streaming job (needs a local Spark 3.5 install for spark-submit)
-export AWS_ACCESS_KEY_ID=minioadmin AWS_SECRET_ACCESS_KEY=minioadmin
-spark-submit --master "local[4]" \
-  --packages org.apache.hadoop:hadoop-aws:3.3.4 \
-  --class com.musicdata.spark.TrendingChartsStreamingJob \
-  spark-jobs/target/spark-jobs-1.0.0-SNAPSHOT.jar
-
-# 3. Query the trending chart
+# 2. Query the trending chart
 docker compose exec cassandra cqlsh -e \
   "SELECT window_start, track_id, streams FROM music_analytics.track_window_counts LIMIT 20;"
 
-# 4. Daily batch for a date
-spark-submit --master "local[4]" --packages org.apache.hadoop:hadoop-aws:3.3.4 \
-  --class com.musicdata.spark.DailyPlayCountsBatchJob \
-  spark-jobs/target/spark-jobs-1.0.0-SNAPSHOT.jar 2026-10-13
+# 3. Daily batch for a date
+docker compose --profile apps run --rm spark-batch $(date -u +%F)
 
-# 5. Flink job (local mini-cluster via a Flink 1.20 install)
-flink run -c com.musicdata.flink.SkipRateSessionJob flink-jobs/target/flink-jobs-1.0.0-SNAPSHOT.jar
+# 4. Flink sessions
+docker compose --profile apps up -d flink-sessions
 ```
 
 ## Deploy to Kubernetes
@@ -119,9 +129,23 @@ kubectl apply -k k8s/
 
 ## Tests
 
+CI runs these on every pull request.
+
 ```
 event-producer   6 tests  popularity skew, duplicate/late generation, per-user country, JSON round-trip
 spark-jobs       5 tests  parsing + malformed input, windowed counts, Spark SQL ranking, skip rate,
                           a 40-minute-late event (streaming; skipped on Windows)
 flink-jobs       2 tests  session aggregation and window merge
+bench            7 tests  latency, lag and recount maths
 ```
+
+It then starts the real stack from `docker-compose.yml` and runs two checks:
+
+* `python3 bench/run.py e2e` sends 30,000 generated events and two malformed records, then compares every chart count in
+  Cassandra, every event in the data lake and the daily tables with a separate recount of the Kafka topic. The daily batch
+  runs twice and must give the same result.
+* `python3 bench/run.py sessions` sends one listening session with a duplicate and a skip, then an event that is too late.
+  Flink must publish exactly one correct session and move the late event to its own topic.
+
+`python3 bench/run.py load` is the [benchmark](docs/benchmark.md), in its own workflow. All three need Docker and the
+jars from `mvn package`. Run them on a fresh stack (`docker compose --profile apps down -v` deletes the local data).
