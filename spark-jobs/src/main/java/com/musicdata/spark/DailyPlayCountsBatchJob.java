@@ -37,15 +37,7 @@ public final class DailyPlayCountsBatchJob {
     SparkSession spark =
         cfg.applyTo(SparkSession.builder().appName("daily-play-counts-" + date)).getOrCreate();
 
-    Dataset<Row> events =
-        Transformations.withEventTime(
-                spark
-                    .read()
-                    .parquet(cfg.lakePath())
-                    .filter(col("event_date").equalTo(lit(date.toString()).cast("date")))
-                    .drop("event_date"))
-            .dropDuplicates("event_id")
-            .cache();
+    Dataset<Row> events = eventsForDay(spark.read().parquet(cfg.lakePath()), date).cache();
 
     Dataset<Row> trackStats = Transformations.dailyTrackStats(events);
     Dataset<Row> topTracks = Transformations.dailyTopTracks(spark, events, TOP_N);
@@ -61,6 +53,14 @@ public final class DailyPlayCountsBatchJob {
 
     events.unpersist();
     spark.stop();
+  }
+
+  /** One day of lake events with every duplicate event id removed. */
+  static Dataset<Row> eventsForDay(Dataset<Row> lake, LocalDate date) {
+    return Transformations.withEventTime(
+            lake.filter(col("event_date").equalTo(lit(date.toString()).cast("date")))
+                .drop("event_date"))
+        .dropDuplicates("event_id");
   }
 
   private static void writeCassandra(Dataset<Row> df, String keyspace, String table) {
