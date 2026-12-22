@@ -5,3 +5,5 @@ target/
 spark-warehouse/
 metastore_db/
 derby.log
+bench/out/
+__pycache__/

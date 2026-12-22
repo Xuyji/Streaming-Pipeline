@@ -1,0 +1,31 @@
+# Load and recovery test on a GitHub-hosted runner. Results go to the run summary and an artifact.
+name: Benchmark
+on:
+  workflow_dispatch:
+  pull_request:
+    paths: ["bench/run.py", "spark-jobs/src/main/**", "docker-compose.yml", ".github/workflows/benchmark.yml"]
+permissions:
+  contents: read
+jobs:
+  load:
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    env:
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: maven
+      - run: mvn -B -q -DskipTests package
+      - run: python3 bench/run.py load
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: load-results
+          path: bench/out/
+      - name: Logs
+        if: failure()
+        run: docker compose --profile apps ps -a; docker compose --profile apps logs --no-color --tail 150
