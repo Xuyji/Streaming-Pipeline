@@ -220,7 +220,11 @@ def sessions() -> None:
     send(("e1", "alice", t0, 200_000, "COMPLETED"), ("e2", "alice", t0 + 20_000, 40_000, "PAUSED"),
          ("e2", "alice", t0 + 20_000, 40_000, "PAUSED"), ("e3", "alice", t0 + 40_000, 5_000, "SKIPPED"),
          ("b1", "bob", t0 + 7_200_000, 200_000, "COMPLETED"))
-    got = wait("the closed session", lambda: read("user-sessions"), 300)
+    # Event time only advances while something is sending: idle partitions are skipped after a minute, but if all of
+    # them are idle the clock stops. So bob keeps listening.
+    time.sleep(75)
+    send(("b2", "bob", t0 + 7_201_000, 200_000, "COMPLETED"))
+    got = wait("the closed session", lambda: read("user-sessions"), 240)
     send(("e4", "alice", t0 + 10_000, 100_000, "COMPLETED"))
     late = wait("the late event", lambda: read("listening-events-late"), 240)
     want = {"user_id": "alice", "session_start_ms": t0, "session_end_ms": t0 + 100_000, "plays": 3, "skips": 1,
