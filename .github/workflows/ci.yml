@@ -2,6 +2,8 @@ name: CI
 on:
   push: { branches: [main] }
   pull_request:
+permissions:
+  contents: read
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -14,8 +16,29 @@ jobs:
           cache: maven
       - name: Build and test
         run: mvn -B verify
-      - name: Build images
-        run: |
-          docker build -t event-producer:${{ github.sha }} event-producer
-          docker build -t spark-jobs:${{ github.sha }} spark-jobs
-          docker build -t flink-jobs:${{ github.sha }} flink-jobs
+      - name: Test the benchmark's own calculations
+        run: python3 -m unittest discover -s bench
+      - uses: actions/upload-artifact@v4
+        with:
+          name: jars
+          path: "*/target/*-1.0.0-SNAPSHOT.jar"
+          retention-days: 1
+
+  # The real services in Docker, checked against an independent recount of what was sent.
+  integration:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        check: [e2e, sessions]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: jars }
+      - name: ${{ matrix.check }}
+        run: python3 bench/run.py ${{ matrix.check }}
+      - name: Logs
+        if: failure()
+        run: docker compose --profile apps ps -a; docker compose --profile apps logs --no-color --tail 150

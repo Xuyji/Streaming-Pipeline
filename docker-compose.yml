@@ -75,3 +75,59 @@ services:
       - |
         mc alias set local http://minio:9000 minioadmin minioadmin
         mc mb --ignore-existing local/music-lake
+
+  # The jobs themselves: docker compose --profile apps up -d --build (after mvn package).
+  event-producer:
+    profiles: [apps]
+    build: ./event-producer
+    depends_on:
+      kafka-init: { condition: service_completed_successfully }
+    environment:
+      KAFKA_BOOTSTRAP: kafka:19092
+      EVENTS_PER_SECOND: "500"
+
+  spark-streaming:
+    profiles: [apps]
+    build: ./spark-jobs
+    depends_on: &stores
+      kafka-init: { condition: service_completed_successfully }
+      cassandra-init: { condition: service_completed_successfully }
+      minio-init: { condition: service_completed_successfully }
+    environment: &spark-env
+      KAFKA_BOOTSTRAP: kafka:19092
+      CASSANDRA_HOST: cassandra
+      S3_ENDPOINT: http://minio:9000
+      AWS_ACCESS_KEY_ID: minioadmin
+      AWS_SECRET_ACCESS_KEY: minioadmin
+    command:
+      - /opt/spark/bin/spark-submit
+      - --master=local[4]
+      - --driver-memory=4g
+      - --conf=spark.sql.shuffle.partitions=8
+      - --conf=spark.sql.streaming.stateStore.providerClass=org.apache.spark.sql.execution.streaming.state.RocksDBStateStoreProvider
+      - --class=com.musicdata.spark.TrendingChartsStreamingJob
+      - /opt/spark/jobs/spark-jobs.jar
+
+  # docker compose run --rm spark-batch 2026-12-22
+  spark-batch:
+    profiles: [apps]
+    build: ./spark-jobs
+    depends_on: *stores
+    environment: *spark-env
+    entrypoint:
+      - /opt/entrypoint.sh
+      - /opt/spark/bin/spark-submit
+      - --master=local[2]
+      - --class=com.musicdata.spark.DailyPlayCountsBatchJob
+      - /opt/spark/jobs/spark-jobs.jar
+
+  flink-sessions:
+    profiles: [apps]
+    build: ./flink-jobs
+    depends_on:
+      kafka-init: { condition: service_completed_successfully }
+    entrypoint: ["/bin/bash", "-c"]
+    command:
+      - >-
+        bin/start-cluster.sh && exec bin/flink run -c com.musicdata.flink.SkipRateSessionJob
+        usrlib/flink-jobs.jar --bootstrap kafka:19092 ${FLINK_ARGS:-}
